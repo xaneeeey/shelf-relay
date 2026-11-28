@@ -1,0 +1,26 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "shelf-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-01",
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [
+      { "name": "SHELF_ROOM", "class_name": "ShelfRoom" },
+      { "name": "PAIR_ROOM", "class_name": "PairRoom" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ShelfRoom", "PairRoom"] }],
+  "vars": {
+    // How long an unpinned item lives on the shelf.
+    "ITEM_TTL_SECONDS": "86400",
+    // How long a removed item can still be restored (Undo) before its blobs are deleted.
+    "UNDO_GRACE_SECONDS": "60",
+    // Hard per-item limit. Raising it is a config change; transfer is chunked.
+    "MAX_ITEM_BYTES": "104857600",
+    // Per-chunk ciphertext limit (4 MiB plaintext + AEAD overhead).
+    "MAX_CHUNK_BYTES": "4194560"
+  }
+  // No secrets to set: the relay makes its own token key on first use (src/secret.ts).
+  // To pick it yourself: `wrangler secret put SESSION_SECRET`.
+}

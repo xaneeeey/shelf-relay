@@ -1,0 +1,2 @@
+# Optional for local dev (wrangler dev). Production generates its own.
+SESSION_SECRET=change-me
