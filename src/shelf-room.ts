@@ -12,7 +12,8 @@ export const PROTOCOL_VERSION = 1;
 
 /** Tombstones are kept this long so offline devices learn about removals. */
 const TOMBSTONE_MS = 25 * 60 * 60 * 1000;
-const MAX_LIVE_ITEMS = 500;
+/** Kept under Cloudflare's 32 MiB WebSocket message: the welcome lists them all (~65 KB per photo). */
+const MAX_LIVE_ITEMS = 300;
 const MAX_ENC_BYTES = 256 * 1024;
 const MAX_SIGNAL_BYTES = 64 * 1024;
 const MAX_PRESENCE_BYTES = 16 * 1024;
@@ -378,7 +379,7 @@ export class ShelfRoom extends DurableObject<Env> {
     if (typeof c !== "string" || !COLLECTION_RE.test(c)) return "bad-collection";
     if (typeof id !== "string" || !ITEM_ID_RE.test(id)) return "bad-id";
     if (typeof enc !== "string" || enc.length > MAX_RECORD_BYTES) return "bad-enc";
-    const at = Number(msg.at) || Date.now();
+    const at = changeTime(msg.at);
     const existing = this.sql.exec<RecordRow & { client_at: number }>("SELECT * FROM records WHERE collection = ? AND id = ?", c, id).toArray()[0];
     if (existing && existing.client_at > at) {
       // A newer change (or delete) already won; tell the sender what stands.
@@ -398,9 +399,14 @@ export class ShelfRoom extends DurableObject<Env> {
     const { c, id } = msg;
     if (typeof c !== "string" || !COLLECTION_RE.test(c) || typeof id !== "string") return "not-found";
     if (!ITEM_ID_RE.test(id)) return "bad-id";
-    const at = Number(msg.at) || Date.now();
+    const at = changeTime(msg.at);
     const row = this.sql.exec<RecordRow & { client_at: number }>("SELECT * FROM records WHERE collection = ? AND id = ?", c, id).toArray()[0];
-    if (row && (row.deleted || row.client_at > at)) return;
+    if (row?.deleted) return;
+    if (row && row.client_at > at) {
+      // A newer edit won: tell the sender (it already deleted its copy).
+      this.broadcastRecord(c, id);
+      return;
+    }
     // Keep a tombstone (without content) so offline devices learn about the
     // delete, and so a create made before it can't bring the record back.
     this.sql.exec(
@@ -467,13 +473,12 @@ export class ShelfRoom extends DurableObject<Env> {
 
   async alarm() {
     const now = Date.now();
-    const shelfId = this.getMeta("shelf_id");
 
     const expired = this.sql
       .exec<ItemRecord>("SELECT * FROM items WHERE removed_at IS NULL AND pinned = 0 AND expires_at <= ?", now)
       .toArray();
     for (const item of expired) {
-      await this.deleteBlobs(shelfId, item);
+      this.deleteChunks(JSON.parse(item.chunks));
       this.sql.exec("UPDATE items SET removed_at = ?, reason = 'expired', blobs_deleted = 1, seq = ? WHERE id = ?", now, this.nextSeq(), item.id);
       this.broadcastItem(this.item(item.id)!);
     }
@@ -482,7 +487,7 @@ export class ShelfRoom extends DurableObject<Env> {
       .exec<ItemRecord>("SELECT * FROM items WHERE removed_at IS NOT NULL AND blobs_deleted = 0 AND removed_at <= ?", now - this.graceMs)
       .toArray();
     for (const item of graceOver) {
-      await this.deleteBlobs(shelfId, item);
+      this.deleteChunks(JSON.parse(item.chunks));
       this.sql.exec("UPDATE items SET blobs_deleted = 1 WHERE id = ?", item.id);
     }
 
@@ -517,10 +522,6 @@ export class ShelfRoom extends DurableObject<Env> {
     }
 
     this.scheduleAlarm();
-  }
-
-  private async deleteBlobs(_shelfId: string | null, item: ItemRecord) {
-    this.deleteChunks(JSON.parse(item.chunks));
   }
 
   private scheduleAlarm() {
@@ -585,6 +586,11 @@ export class ShelfRoom extends DurableObject<Env> {
       ws.send(JSON.stringify(msg));
     } catch {}
   }
+}
+
+/** When the device made a change; a fast clock can't make it win over later edits. */
+function changeTime(at: unknown): number {
+  return Math.min(Number(at) || Date.now(), Date.now());
 }
 
 function recordWire(r: RecordRow) {

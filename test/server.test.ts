@@ -175,6 +175,25 @@ describe("shelf server", () => {
     expect((await c.next((m) => m.t === "welcome")).records).toMatchObject([{ id: "t1", deleted: true }]);
   });
 
+  it("resolves task conflicts by device time, capped at the relay's clock", async () => {
+    const shelf = await newShelf();
+    const sa = await session(shelf);
+    const a = await connect(shelf.shelfId, sa.token);
+    a.send({ t: "hello", protocol: 1, caps: [], since: 0 });
+    await a.next((m) => m.t === "welcome");
+
+    // A clock a day ahead counts as now, so a later edit still wins.
+    a.send({ t: "rec-put", req: 1, c: "tasks", id: "t1", enc: "fast", at: Date.now() + 86_400_000 });
+    await a.next((m) => m.t === "record" && m.record.enc === "fast");
+    a.send({ t: "rec-put", req: 2, c: "tasks", id: "t1", enc: "later", at: Date.now() + 10 });
+    expect((await a.next((m) => m.t === "record" && m.record.enc === "later")).record.deleted).toBe(false);
+
+    // A delete older than the last edit loses, and the sender hears what stands.
+    a.send({ t: "rec-del", req: 3, c: "tasks", id: "t1", at: Date.now() - 60_000 });
+    await a.next((m) => m.t === "ack" && m.req === 3);
+    expect((await a.next((m) => m.t === "record" && m.record.id === "t1")).record).toMatchObject({ deleted: false, enc: "later" });
+  });
+
   it("relays signals only to the addressed device", async () => {
     const shelf = await newShelf();
     const sa = await session(shelf);
