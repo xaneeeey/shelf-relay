@@ -10,4 +10,5 @@ export interface Env {
   UNDO_GRACE_SECONDS: string;
   MAX_ITEM_BYTES: string;
   MAX_CHUNK_BYTES: string;
+  MAX_SHELF_BYTES: string;
 }

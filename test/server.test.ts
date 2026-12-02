@@ -278,6 +278,25 @@ describe("shelf server", () => {
     expect(await a.next((m) => m.t === "ack" && m.req === 1)).toMatchObject({ ok: false, error: "too-large" });
   });
 
+  it("stops a shelf before it outgrows its storage", async () => {
+    const shelf = await newShelf();
+    const { token } = await session(shelf);
+    const a = await connect(shelf.shelfId, token);
+    // Nine 100 MB files fill the 900 MB allowance; a tenth doesn't fit.
+    for (let i = 1; i <= 10; i++) a.send({ t: "add", req: i, id: `f${i}`, enc: "x", chunks: [], blobBytes: 100 * 1024 * 1024 });
+    expect(await a.next((m) => m.t === "ack" && m.req === 9)).toMatchObject({ ok: true });
+    expect(await a.next((m) => m.t === "ack" && m.req === 10)).toMatchObject({ ok: false, error: "shelf-full" });
+
+    // Uploads stop too, whatever the items say.
+    const stub = env.SHELF_ROOM.get(env.SHELF_ROOM.idFromName(shelf.shelfId)) as DurableObjectStub<ShelfRoom>;
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO chunks (hash, size, created_at) VALUES ('full', ?, ?)", 900 * 1024 * 1024, Date.now());
+    });
+    const body = crypto.getRandomValues(new Uint8Array(1024));
+    const url = `${BASE}/v1/shelves/${shelf.shelfId}/chunks/${await sha256Hex(body)}`;
+    expect((await SELF.fetch(url, { method: "PUT", body, headers: { authorization: `Bearer ${token}` } })).status).toBe(507);
+  });
+
   it("relays a pairing handshake between host and joiner", async () => {
     const code = String(100000 + Math.floor(Math.random() * 899999));
     const open = async (role: string) => {

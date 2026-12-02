@@ -19,7 +19,11 @@
     // Hard per-item limit. Raising it is a config change; transfer is chunked.
     "MAX_ITEM_BYTES": "104857600",
     // Per-chunk ciphertext limit (4 MiB plaintext + AEAD overhead).
-    "MAX_CHUNK_BYTES": "4194560"
+    "MAX_CHUNK_BYTES": "4194560",
+    // Files one shelf may hold at once. Cloudflare's free plan stops a shelf at
+    // 1 GB (and then nothing saves, not even text), so stay under it. Raise to
+    // about 9 GB on Workers Paid (10 GB per shelf).
+    "MAX_SHELF_BYTES": "943718400"
   }
   // No secrets to set: the relay makes its own token key on first use (src/secret.ts).
   // To pick it yourself: `wrangler secret put SESSION_SECRET`.

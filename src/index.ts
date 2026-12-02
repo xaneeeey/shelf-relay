@@ -100,7 +100,7 @@ async function route(req: Request, env: Env): Promise<Response> {
       const body = await req.arrayBuffer();
       if (body.byteLength > Number(env.MAX_CHUNK_BYTES)) return error(413, "chunk-too-large");
       if ((await sha256Hex(body)) !== hash) return error(400, "hash-mismatch");
-      await shelf.putChunk(hash, body);
+      if (!(await shelf.putChunk(hash, body))) return error(507, "shelf-full");
       return json({ ok: true });
     }
     if (req.method === "HEAD") {

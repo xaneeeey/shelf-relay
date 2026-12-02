@@ -133,6 +133,9 @@ export class ShelfRoom extends DurableObject<Env> {
   private get maxItemBytes() {
     return Number(this.env.MAX_ITEM_BYTES ?? String(100 * 1024 * 1024));
   }
+  private get maxShelfBytes() {
+    return Number(this.env.MAX_SHELF_BYTES ?? String(900 * 1024 * 1024));
+  }
 
   // ---- meta helpers -------------------------------------------------------
 
@@ -318,6 +321,9 @@ export class ShelfRoom extends DurableObject<Env> {
     }
     const live = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM items WHERE removed_at IS NULL").one().n;
     if (live >= MAX_LIVE_ITEMS) return "shelf-full";
+    // Removed items count until their Undo window ends and their files go.
+    const held = this.sql.exec<{ n: number }>("SELECT COALESCE(SUM(blob_bytes), 0) AS n FROM items WHERE blobs_deleted = 0").one().n;
+    if (held + blobBytes > this.maxShelfBytes) return "shelf-full";
 
     const now = Date.now();
     const pinned = msg.pinned ? 1 : 0;
@@ -425,8 +431,11 @@ export class ShelfRoom extends DurableObject<Env> {
 
   // ---- RPC: chunk storage ------------------------------------------------------
 
-  async putChunk(hash: string, body: ArrayBuffer): Promise<void> {
-    if (this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM chunks WHERE hash = ?", hash).one().n > 0) return;
+  /** False when the shelf has no room (see MAX_SHELF_BYTES). */
+  async putChunk(hash: string, body: ArrayBuffer): Promise<boolean> {
+    if (this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM chunks WHERE hash = ?", hash).one().n > 0) return true;
+    const stored = this.sql.exec<{ n: number }>("SELECT COALESCE(SUM(size), 0) AS n FROM chunks").one().n;
+    if (stored + body.byteLength > this.maxShelfBytes) return false;
     const bytes = new Uint8Array(body);
     for (let part = 0; part * CHUNK_PART_BYTES < bytes.length || part === 0; part++) {
       const slice = bytes.subarray(part * CHUNK_PART_BYTES, (part + 1) * CHUNK_PART_BYTES);
@@ -434,6 +443,7 @@ export class ShelfRoom extends DurableObject<Env> {
     }
     this.sql.exec("INSERT INTO chunks (hash, size, created_at) VALUES (?, ?, ?)", hash, bytes.length, Date.now());
     this.scheduleAlarm();
+    return true;
   }
 
   async chunkSize(hash: string): Promise<number | null> {
